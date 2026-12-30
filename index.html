@@ -12149,14 +12149,78 @@ if(Number.isSafeInteger(value)&&value>=0)el.textContent=value.toLocaleString('vi
 @media print{#notesDlg{display:none!important}#content mark.personal{background:transparent;border:none}}
 </style>
 <dialog id="notesDlg" aria-labelledby="ntitle"><button style="float:right" id="nclose">Đóng</button><h2 id="ntitle">Ghi chú cá nhân</h2>
-<div id="nlist"><p>Bôi chọn đoạn cần nhớ trong bài rồi nhấn <b>Tô & ghi chú</b>. Chạm vào đoạn đã tô để chỉnh sửa.</p><small>Chỉ lưu trên trình duyệt này. Người dùng chung hồ sơ trình duyệt cũng có thể đọc. Xóa dữ liệu trang sẽ làm mất ghi chú.</small><div id="nrows"></div></div>
+<div id="nlist"><p>Bôi chọn đoạn cần nhớ trong bài rồi nhấn <b>Tô & ghi chú</b>. Chạm vào đoạn đã tô để chỉnh sửa.</p><small>Chỉ lưu trên trình duyệt này. Người dùng chung hồ sơ trình duyệt cũng có thể đọc. Xóa dữ liệu trang sẽ làm mất ghi chú.</small><p><button id="backup">Sao lưu</button><button id="restore">Khôi phục</button><input hidden type="file" id="noteFile" accept=".json,application/json"></p><small>Tệp JSON gồm màu tô, đoạn trích và bình luận. Khôi phục sẽ gộp vào danh sách hiện có.</small><div id="nrows"></div></div>
 <div id="nedit" hidden><blockquote id="nquote"></blockquote><label>Màu tô <select id="ncolor"><option>Vàng</option><option>Xanh lá</option><option>Xanh dương</option><option>Hồng</option></select></label><textarea id="ntext" maxlength="3000" rows="4" placeholder="Viết ghi chú hoặc để trống nếu chỉ muốn tô màu…" aria-label="Ghi chú"></textarea><button id="nsave">Lưu</button><button id="ndel">Xóa</button><button id="nall">Tất cả</button></div><div id="nerr" role="alert"></div></dialog>
 <script>
 (()=>{
 const key='delh.tt99.notes.v1',colors=['#ffe780','#a8f0c4','#adddff','#ffc4dd'],dlg=$('notesDlg'),btn=$('annotate')
 let current=null,pick=null,notes=[],bad=false
+const review=new Set()
+function locate(rows){
+ review.clear()
+ const cache=new Map(),occupied=new Map()
+ for(const n of rows){
+  const p=page(n.f)
+  if(!p||!p.classList.contains('page')||['Trang_bia.htm','Tra_cuu_tai_khoan.htm'].includes(n.f)){review.add(n.id);continue}
+  if(!cache.has(n.f))cache.set(n.f,p.textContent)
+  const full=cache.get(n.f)
+  if(!full.startsWith(n.q,n.start)){
+   const at=full.indexOf(n.q)
+   if(at<0||full.indexOf(n.q,at+1)!==-1){review.add(n.id);continue}
+   n.start=at
+  }
+  if(!occupied.has(n.f))occupied.set(n.f,[])
+  const group=occupied.get(n.f)
+  if(group.some(x=>x.start<n.start+n.q.length&&n.start<x.start+x.q.length)){review.add(n.id);continue}
+  group.push(n)
+ }
+}
+function checked(n){
+ if(!n||typeof n.id!=='string'||! /^[a-z0-9-]{1,80}$/i.test(n.id)||typeof n.f!=='string'||! /^[a-z0-9_.-]+\.htm$/i.test(n.f)||!Number.isSafeInteger(n.start)||n.start<0||typeof n.q!=='string'||!n.q.trim()||typeof n.text!=='string'||n.text.length>3000||!Number.isInteger(n.color)||n.color<0||n.color>3)throw Error()
+ return {id:n.id,f:n.f,start:n.start,q:n.q,text:n.text,color:n.color}
+}
+function backup(){
+ read()
+ if(bad)throw Error()
+ return JSON.stringify({format:'DeLH-TT99',version:1,created:new Date().toISOString(),notes})
+}
+$('backup').onclick=()=>{
+ try{
+ const url=URL.createObjectURL(new Blob([backup()],{type:'application/json'}))
+ const a=document.createElement('a');a.href=url;a.download='TT99-ghi-chu-'+new Date().toISOString().slice(0,19).replace(/:/g,'-')+'.json'
+ a.click();setTimeout(()=>URL.revokeObjectURL(url),30000)
+ $('nerr').textContent='Đã yêu cầu tải tệp JSON. Hãy giữ tệp này ở nơi riêng tư.'
+ }catch{$('nerr').textContent='Không thể đọc ghi chú để sao lưu.'}
+}
+$('restore').onclick=()=>$('noteFile').click()
+$('noteFile').onchange=async e=>{
+ const file=e.target.files[0];e.target.value=''
+ if(!file)return
+ try{
+ if(file.size>16*1024*1024)throw Error()
+ const data=JSON.parse(await file.text())
+ if(data.format!=='DeLH-TT99'||data.version!==1||!Array.isArray(data.notes))throw Error()
+ const input=data.notes.map(checked)
+ read();if(bad)throw Error()
+ const merged=notes.slice(),ids=new Set(notes.map(n=>n.id))
+ const fingerprint=n=>JSON.stringify([n.f,n.q,n.start,n.color,n.text])
+ const known=new Set(notes.map(fingerprint))
+ locate(input)
+ for(const n of input){
+ const sig=fingerprint(n)
+ if(known.has(sig))continue
+ if(ids.has(n.id))n.id=crypto.randomUUID()
+ ids.add(n.id);known.add(sig);merged.push(n)
+ }
+ const count=merged.length-notes.length
+ try{localStorage.setItem(key,JSON.stringify(merged))}catch{$('nerr').textContent='Không đủ bộ nhớ hoặc bị chặn lưu. Dữ liệu cũ vẫn còn.';read();return}
+ read();paint(cur());list()
+ $('nerr').textContent='Đã thêm '+count+' ghi chú · Bỏ qua '+(input.length-count)+' bản trùng · Cần kiểm tra '+review.size+'.'
+ }catch{$('nerr').textContent='Không đọc được bản sao lưu TT99. Dữ liệu cũ vẫn còn.'}
+}
+
 function read(){
- try{notes=JSON.parse(localStorage.getItem(key)||'[]');if(!Array.isArray(notes))throw Error();bad=false}
+ try{notes=JSON.parse(localStorage.getItem(key)||'[]');notes=notes.map(checked);locate(notes);bad=false}
  catch{notes=[];bad=true}
 }
 function page(f){return $('p-'+f)}
@@ -12173,7 +12237,7 @@ function selection(){
 function paint(f){
  const p=page(f);if(!p)return
  p.querySelectorAll('mark.personal').forEach(m=>{const par=m.parentNode;m.replaceWith(...m.childNodes);par.normalize()})
- const set=notes.filter(n=>n.f===f)
+ const set=notes.filter(n=>n.f===f&&!review.has(n.id))
  if(set.length){
  const full=p.textContent,w=document.createTreeWalker(p,NodeFilter.SHOW_TEXT),nodes=[]
  let t,pos=0
@@ -12204,11 +12268,11 @@ function edit(n){
  current=n;modal(true);$('nquote').textContent=n.q;$('ncolor').selectedIndex=n.color;$('ntext').value=n.text;$('ndel').hidden=!n.id;$('ndel').textContent='Xóa';$('ntitle').textContent=n.id?'Sửa ghi chú':'Tô màu và ghi chú'
 }
 function list(){
- modal(false);$('ntitle').textContent='Ghi chú cá nhân';let box=$('nrows');box.replaceChildren()
+ read();modal(false);$('ntitle').textContent='Ghi chú · '+notes.length;let box=$('nrows');box.replaceChildren()
  for(const n of notes){
- let b=document.createElement('button');b.className='nrow';b.style.setProperty('--ink',colors[n.color]);b.textContent=META[n.f]?.s||n.f
+ let b=document.createElement('button');b.className='nrow';b.style.setProperty('--ink',colors[n.color]);b.textContent=(review.has(n.id)?'Cần kiểm tra · ':'')+(META[n.f]?.s||n.f)
  for(const txt of [n.q.slice(0,130)+(n.q.length>130?'…':''),n.text])if(txt){let a=document.createElement('span');a.textContent=txt;b.append(a)}
- b.onclick=()=>{dlg.close();const show=()=>{paint(n.f);const m=Array.from(page(n.f)?.querySelectorAll('mark.personal')||[]).find(x=>x.dataset.note===n.id);m?.scrollIntoView({block:'center'});edit(n);if(!m)$('nerr').textContent='Đoạn gốc đã thay đổi. Ghi chú vẫn được giữ.'}
+ b.onclick=()=>{if(review.has(n.id)){edit(n);$('nerr').textContent='Không xác định được vị trí duy nhất hoặc có phần tô chồng nhau. Đã giữ nguyên đoạn trích và bình luận.';return}dlg.close();const show=()=>{paint(n.f);const m=Array.from(page(n.f)?.querySelectorAll('mark.personal')||[]).find(x=>x.dataset.note===n.id);m?.scrollIntoView({block:'center'});edit(n);if(!m)$('nerr').textContent='Đoạn gốc đã thay đổi. Ghi chú vẫn được giữ.'}
  if(cur()===n.f)show();else{window.addEventListener('hashchange',show,{once:true});go(n.f)}}
  box.append(b)
  }}
@@ -12217,11 +12281,11 @@ function save(del){
  read();if(bad){$('nerr').textContent='Không thể truy cập bộ nhớ.';return}
  const next=notes.filter(x=>x.id!==n.id)
  if(!del){
- if(!n.id&&next.some(x=>x.f===n.f&&x.start<n.start+n.q.length&&n.start<x.start+x.q.length)){$('nerr').textContent='Đoạn này chồng lên phần đã tô. Hãy sửa phần đã tô hoặc chọn đoạn khác.';return}
- n.id=n.id||crypto.randomUUID();next.unshift(n)
+ if(!n.id&&next.some(x=>!review.has(x.id)&&x.f===n.f&&x.start<n.start+n.q.length&&n.start<x.start+x.q.length)){$('nerr').textContent='Đoạn này chồng lên phần đã tô. Hãy sửa phần đã tô hoặc chọn đoạn khác.';return}
+ if(review.has(n.id))next.push(n);else{n.id=n.id||crypto.randomUUID();next.unshift(n)}
  }
  try{localStorage.setItem(key,JSON.stringify(next))}catch{$('nerr').textContent='Chưa lưu được. Kiểm tra dung lượng và quyền lưu của trình duyệt.';return}
- notes=next;dlg.close();paint(n.f)
+ notes=next;locate(notes);dlg.close();paint(cur())
 }
 document.addEventListener('selectionchange',()=>{if(!dlg.open){pick=selection();update()}})
 btn.onmousedown=e=>e.preventDefault()
